@@ -84,7 +84,7 @@ object PclmEncoder {
         objects[1] = "<< /Type /Pages /Kids [ $kids ] /Count ${pageObjNums.size} >>".toByteArray(Charsets.US_ASCII)
 
         // كتابة هيدر PJL + PCLm
-        val pjlStart = "\u001B%-12345X@PJL\r\n@PJL JOB NAME=\"FreePrint\"\r\n@PJL ENTER LANGUAGE=PCLM\r\n"
+        val pjlStart = "\u001B%-12345X@PJL\r\n@PJL JOB NAME=\"FreePrint\"\r\n@PJL ENTER LANGUAGE=PCLm\r\n"
         out.write(pjlStart.toByteArray(Charsets.US_ASCII))
 
         val pdfOut = ByteArrayOutputStream()
