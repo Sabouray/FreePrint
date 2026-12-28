@@ -3,6 +3,8 @@ package com.sabour.np330print
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.print.PrintAttributes
 import android.print.PrinterCapabilitiesInfo
@@ -14,14 +16,16 @@ import android.printservice.PrinterDiscoverySession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.io.ByteArrayOutputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.OutputStream
 
 class Np330PrintService : PrintService() {
 
     private val scope = CoroutineScope(Dispatchers.IO)
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onCreatePrinterDiscoverySession(): PrinterDiscoverySession {
         return object : PrinterDiscoverySession() {
@@ -83,15 +87,16 @@ class Np330PrintService : PrintService() {
                     }
                 }
 
-                val result = RawTcpSender.sendData(ip, port) { out ->
+                val result = RawTcpSender.sendData(ip, port) { rawOut ->
+                    val out = BufferedOutputStream(rawOut, 65536)
                     ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
                         PdfRenderer(pfd).use { renderer ->
                             repeat(copies) {
-                                // تهيئة PJL بسيطة
                                 out.write("\u001B%-12345X@PJL JOB\r\n@PJL ENTER LANGUAGE=PCL\r\n".toByteArray())
                                 for (i in 0 until renderer.pageCount) {
                                     renderer.openPage(i).use { page ->
-                                        val width = 2480 // A4 @ 300dpi
+                                        // 150 DPI مؤقتاً للسرعة في الاختبار
+                                        val width = 1240
                                         val height = (page.height * (width.toFloat() / page.width)).toInt()
                                         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                                         bitmap.eraseColor(Color.WHITE)
@@ -101,33 +106,38 @@ class Np330PrintService : PrintService() {
                                     }
                                 }
                                 out.write("\u001B%-12345X@PJL EOJ\r\n\u001B%-12345X".toByteArray())
+                                out.flush()
                             }
                         }
                     }
                 }
 
-                if (result.isSuccess) {
-                    printJob.complete()
-                } else {
-                    printJob.fail("فشل الإرسال: ${result.exceptionOrNull()?.message}")
+                mainHandler.post {
+                    if (result.isSuccess) {
+                        printJob.complete()
+                    } else {
+                        printJob.fail("فشل الإرسال: ${result.exceptionOrNull()?.message}")
+                    }
                 }
             } catch (e: Exception) {
-                printJob.fail("خطأ: ${e.message}")
+                mainHandler.post {
+                    printJob.fail("خطأ: ${e.message}")
+                }
             } finally {
                 if (tempFile.exists()) tempFile.delete()
             }
         }
     }
 
-    private fun writeBitmapAsPclRaster(bitmap: Bitmap, out: java.io.OutputStream) {
+    private fun writeBitmapAsPclRaster(bitmap: Bitmap, out: OutputStream) {
         val width = bitmap.width
         val height = bitmap.height
         val rowBytes = (width + 7) / 8
         val pixels = IntArray(width)
         val rowBuffer = ByteArray(rowBytes)
 
-        // إعداد PCL 3 Raster @ 300 DPI
-        out.write("\u001BE\u001B*t300R\u001B*r${width}S\u001B*r1A".toByteArray())
+        // إعداد PCL 3 Raster @ 150 DPI
+        out.write("\u001BE\u001B*t150R\u001B*r${width}S\u001B*r1A".toByteArray())
 
         for (y in 0 until height) {
             bitmap.getPixels(pixels, 0, width, 0, y, width, 1)
