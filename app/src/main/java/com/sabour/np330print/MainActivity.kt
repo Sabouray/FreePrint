@@ -4,8 +4,10 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.widget.Button
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
@@ -15,7 +17,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedOutputStream
-import java.io.OutputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 
 class MainActivity : AppCompatActivity() {
 
@@ -67,12 +71,18 @@ class MainActivity : AppCompatActivity() {
         handleShareIntent(intent)
     }
 
+    private fun appendLog(msg: String) {
+        tvStatus.text = "${tvStatus.text}\n$msg"
+    }
+
     private fun handleShareIntent(intent: Intent?) {
         if (intent?.action != Intent.ACTION_SEND) return
 
         val mimeType = intent.type.orEmpty()
         @Suppress("DEPRECATION")
         val uri: Uri? = intent.getParcelableExtra(Intent.EXTRA_STREAM)
+
+        tvStatus.text = "استلام مشاركة ($mimeType)"
 
         if (uri != null) {
             when {
@@ -87,48 +97,56 @@ class MainActivity : AppCompatActivity() {
             if (sharedText.isNotEmpty()) {
                 tvStatus.text = "تم استلام نص/رابط:\n$sharedText\n\n(للطباعة من كروم: القائمة ← Share ← Print)"
             }
+        } else {
+            appendLog("خطأ: لم يتم استلام أي ملف أو رابط.")
         }
     }
 
     private fun printImageUri(uri: Uri) {
         val ip = PrinterPrefs.getIp(this)
         val port = PrinterPrefs.getPort(this)
-        tvStatus.text = "جاري تحضير الصورة للطباعة..."
+        appendLog("جاري قراءة الصورة...")
 
         lifecycleScope.launch(Dispatchers.IO) {
             try {
                 val original = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
                 if (original == null) {
-                    withContext(Dispatchers.Main) { tvStatus.text = "تعذر قراءة الصورة." }
+                    withContext(Dispatchers.Main) { appendLog("خطأ: تعذر فك تشفير الصورة.") }
                     return@launch
                 }
 
+                val dpi = 150
                 val targetWidth = 1240
                 val targetHeight = (original.height * (targetWidth.toFloat() / original.width)).toInt()
                 val scaled = Bitmap.createScaledBitmap(original, targetWidth, targetHeight, true)
                 if (scaled != original) original.recycle()
 
-                withContext(Dispatchers.Main) { tvStatus.text = "جاري الإرسال إلى $ip:$port ..." }
+                withContext(Dispatchers.Main) { appendLog("جاري التحويل إلى PCLm (${targetWidth}x${targetHeight})...") }
+
+                val pclmBuffer = ByteArrayOutputStream()
+                PclmEncoder.writeBitmapsAsPclm(listOf(scaled), dpi, pclmBuffer)
+                scaled.recycle()
+                val pclmBytes = pclmBuffer.toByteArray()
+
+                withContext(Dispatchers.Main) { appendLog("الحجم: ${pclmBytes.size / 1024} KB — جاري الإرسال لـ $ip:$port ...") }
 
                 val result = RawTcpSender.sendData(ip, port) { rawOut ->
                     val out = BufferedOutputStream(rawOut, 65536)
-                    out.write("\u001B%-12345X@PJL JOB\r\n@PJL ENTER LANGUAGE=PCL\r\n".toByteArray())
-                    writeBitmapAsPclRaster(scaled, out)
-                    out.write("\u001B%-12345X@PJL EOJ\r\n\u001B%-12345X".toByteArray())
+                    out.write(pclmBytes)
                     out.flush()
                 }
-                scaled.recycle()
 
                 withContext(Dispatchers.Main) {
-                    tvStatus.text = if (result.isSuccess) {
-                        "تم إرسال الصورة للطابعة بنجاح!"
+                    if (result.isSuccess) {
+                        appendLog("تم الإرسال بنجاح (PCLm).")
                     } else {
-                        "فشل الإرسال: ${result.exceptionOrNull()?.message}"
+                        val err = result.exceptionOrNull()
+                        appendLog("فشل الإرسال: ${err?.javaClass?.simpleName}: ${err?.message}")
                     }
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
-                    tvStatus.text = "خطأ أثناء طباعة الصورة: ${e.message}"
+                    appendLog("خطأ غير متوقع:\n${e.javaClass.simpleName}: ${e.message}")
                 }
             }
         }
@@ -137,61 +155,69 @@ class MainActivity : AppCompatActivity() {
     private fun printPdfUri(uri: Uri) {
         val ip = PrinterPrefs.getIp(this)
         val port = PrinterPrefs.getPort(this)
-        tvStatus.text = "جاري إرسال ملف الـ PDF خام للتجربة..."
+        appendLog("جاري نسخ ملف الـ PDF...")
 
         lifecycleScope.launch(Dispatchers.IO) {
+            val tempFile = File(cacheDir, "shared_${System.currentTimeMillis()}.pdf")
             try {
-                val pdfBytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                if (pdfBytes == null || pdfBytes.isEmpty()) {
-                    withContext(Dispatchers.Main) { tvStatus.text = "تعذر قراءة ملف الـ PDF." }
+                contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        input.copyTo(output)
+                    }
+                } ?: run {
+                    withContext(Dispatchers.Main) { appendLog("خطأ: تعذر فتح ملف الـ PDF.") }
                     return@launch
                 }
 
-                withContext(Dispatchers.Main) { tvStatus.text = "جاري الإرسال المباشر إلى $ip:$port ..." }
+                val bitmaps = mutableListOf<Bitmap>()
+                val dpi = 150
+
+                ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                    PdfRenderer(pfd).use { renderer ->
+                        val count = renderer.pageCount
+                        withContext(Dispatchers.Main) { appendLog("عدد الصفحات: $count — جاري التحويل إلى PCLm...") }
+
+                        for (i in 0 until count) {
+                            renderer.openPage(i).use { page ->
+                                val width = 1240
+                                val height = (page.height * (width.toFloat() / page.width)).toInt()
+                                val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                                bitmap.eraseColor(Color.WHITE)
+                                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                                bitmaps.add(bitmap)
+                            }
+                        }
+                    }
+                }
+
+                val pclmBuffer = ByteArrayOutputStream()
+                PclmEncoder.writeBitmapsAsPclm(bitmaps, dpi, pclmBuffer)
+                bitmaps.forEach { it.recycle() }
+                val pclmBytes = pclmBuffer.toByteArray()
+
+                withContext(Dispatchers.Main) { appendLog("الحجم: ${pclmBytes.size / 1024} KB — جاري الإرسال لـ $ip:$port ...") }
 
                 val result = RawTcpSender.sendData(ip, port) { rawOut ->
                     val out = BufferedOutputStream(rawOut, 65536)
-                    out.write(pdfBytes)
+                    out.write(pclmBytes)
                     out.flush()
                 }
 
                 withContext(Dispatchers.Main) {
-                    tvStatus.text = if (result.isSuccess) {
-                        "تم إرسال PDF خام (${pdfBytes.size} بايت) بنجاح!"
+                    if (result.isSuccess) {
+                        appendLog("تم الإرسال بنجاح (PCLm).")
                     } else {
-                        "فشل الإرسال: ${result.exceptionOrNull()?.message}"
+                        val err = result.exceptionOrNull()
+                        appendLog("فشل الإرسال: ${err?.javaClass?.simpleName}: ${err?.message}")
                     }
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
-                    tvStatus.text = "خطأ: ${e.message}"
+                    appendLog("خطأ:\n${e.javaClass.simpleName}: ${e.message}")
                 }
+            } finally {
+                if (tempFile.exists()) tempFile.delete()
             }
         }
-    }
-
-    private fun writeBitmapAsPclRaster(bitmap: Bitmap, out: OutputStream) {
-        val width = bitmap.width
-        val height = bitmap.height
-        val rowBytes = (width + 7) / 8
-        val pixels = IntArray(width)
-        val rowBuffer = ByteArray(rowBytes)
-
-        out.write("\u001BE\u001B*t150R\u001B*r${width}S\u001B*r1A".toByteArray())
-
-        for (y in 0 until height) {
-            bitmap.getPixels(pixels, 0, width, 0, y, width, 1)
-            rowBuffer.fill(0)
-            for (x in 0 until width) {
-                val c = pixels[x]
-                val gray = (Color.red(c) * 0.299 + Color.green(c) * 0.587 + Color.blue(c) * 0.114)
-                if (gray < 128) {
-                    rowBuffer[x / 8] = (rowBuffer[x / 8].toInt() or (1 shl (7 - (x % 8)))).toByte()
-                }
-            }
-            out.write("\u001B*b${rowBytes}W".toByteArray())
-            out.write(rowBuffer)
-        }
-        out.write("\u001B*rB\u000C".toByteArray())
     }
 }
