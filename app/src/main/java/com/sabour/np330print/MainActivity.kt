@@ -115,8 +115,8 @@ class MainActivity : AppCompatActivity() {
                     return@launch
                 }
 
-                val dpi = 150
-                val targetWidth = 1240
+                val dpi = 300
+                val targetWidth = 2480
                 val targetHeight = (original.height * (targetWidth.toFloat() / original.width)).toInt()
                 val scaled = Bitmap.createScaledBitmap(original, targetWidth, targetHeight, true)
                 if (scaled != original) original.recycle()
@@ -170,7 +170,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 val bitmaps = mutableListOf<Bitmap>()
-                val dpi = 150
+                val dpi = 300
 
                 ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
                     PdfRenderer(pfd).use { renderer ->
@@ -179,7 +179,7 @@ class MainActivity : AppCompatActivity() {
 
                         for (i in 0 until count) {
                             renderer.openPage(i).use { page ->
-                                val width = 1240
+                                val width = 2480
                                 val height = (page.height * (width.toFloat() / page.width)).toInt()
                                 val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                                 bitmap.eraseColor(Color.WHITE)
