@@ -1,8 +1,13 @@
 package com.sabour.np330print
 
 import android.graphics.Bitmap
+import android.graphics.Color
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.zip.Deflater
 
 object PclmEncoder {
 
@@ -15,13 +20,14 @@ object PclmEncoder {
         // Object 2: Pages
         objects.add(ByteArray(0))
 
+        val stripHeight = 128
+
         for (bitmap in bitmaps) {
             val width = bitmap.width
             val height = bitmap.height
             val widthPt = (width * 72f / dpi).toInt()
             val heightPt = (height * 72f / dpi).toInt()
 
-            val stripHeight = 128
             val stripCount = (height + stripHeight - 1) / stripHeight
             val imageObjNums = mutableListOf<Int>()
             val contentBuilder = StringBuilder()
@@ -29,12 +35,19 @@ object PclmEncoder {
             for (s in 0 until stripCount) {
                 val yStart = s * stripHeight
                 val h = minOf(stripHeight, height - yStart)
-                val strip = Bitmap.createBitmap(bitmap, 0, yStart, width, h)
 
-                val jpgOut = ByteArrayOutputStream()
-                strip.compress(Bitmap.CompressFormat.JPEG, 85, jpgOut)
-                strip.recycle()
-                val jpgBytes = jpgOut.toByteArray()
+                // تحويل الشريحة إلى Grayscale 8-bit خام (1 بايت لكل بكسل)
+                val pixels = IntArray(width * h)
+                bitmap.getPixels(pixels, 0, width, 0, yStart, width, h)
+                val grayBytes = ByteArray(width * h)
+                for (i in pixels.indices) {
+                    val c = pixels[i]
+                    val gray = (Color.red(c) * 0.299 + Color.green(c) * 0.587 + Color.blue(c) * 0.114).toInt()
+                    grayBytes[i] = gray.coerceIn(0, 255).toByte()
+                }
+
+                // ضغط الشريحة بـ FLATE (zlib / FlateDecode) مثل ويندوز
+                val compressed = compressFlate(grayBytes)
 
                 val imgObjNum = objects.size + 1
                 imageObjNums.add(imgObjNum)
@@ -42,19 +55,19 @@ object PclmEncoder {
                 val imgHeader = buildString {
                     append("<< /Type /XObject /Subtype /Image ")
                     append("/Width $width /Height $h ")
-                    append("/ColorSpace /DeviceRGB /BitsPerComponent 8 ")
-                    append("/Filter /DCTDecode /Length ${jpgBytes.size} >>\nstream\n")
+                    append("/ColorSpace /DeviceGray /BitsPerComponent 8 ")
+                    append("/Filter /FlateDecode /Length ${compressed.size} >>\nstream\n")
                 }.toByteArray(Charsets.US_ASCII)
 
                 val imgStream = ByteArrayOutputStream()
                 imgStream.write(imgHeader)
-                imgStream.write(jpgBytes)
+                imgStream.write(compressed)
                 imgStream.write("\nendstream".toByteArray(Charsets.US_ASCII))
                 objects.add(imgStream.toByteArray())
 
                 val yPt = ((height - yStart - h) * 72f / dpi)
                 val hPt = (h * 72f / dpi)
-                contentBuilder.append("q $widthPt 0 0 $hPt 0 $yPt cm /Im$s Do Q\n")
+                contentBuilder.append("q $widthPt 0 0 $hPt 0 $yPt cm /Image$s Do Q\n")
             }
 
             val contentBytes = contentBuilder.toString().toByteArray(Charsets.US_ASCII)
@@ -65,7 +78,7 @@ object PclmEncoder {
             contentStream.write("\nendstream".toByteArray(Charsets.US_ASCII))
             objects.add(contentStream.toByteArray())
 
-            val xObjDict = imageObjNums.mapIndexed { idx, num -> "/Im$idx $num 0 R" }.joinToString(" ")
+            val xObjDict = imageObjNums.mapIndexed { idx, num -> "/Image$idx $num 0 R" }.joinToString(" ")
             val pageObjNum = objects.size + 1
             pageObjNums.add(pageObjNum)
 
@@ -82,8 +95,40 @@ object PclmEncoder {
         val kids = pageObjNums.joinToString(" ") { "$it 0 R" }
         objects[1] = "<< /Type /Pages /Kids [ $kids ] /Count ${pageObjNums.size} >>".toByteArray(Charsets.US_ASCII)
 
+        val timeStr = SimpleDateFormat("yyyy-MM-dd,H:mm:ss.0,'+3:0'", Locale.US).format(Date())
+        val jobTicket = buildString {
+            append("%PDF-1.7\n")
+            append("%PCLm 1.0\n")
+            append("%  genPCLm (Ver: 0.930000)\n")
+            append("%============= Job Ticket =============\n")
+            append("%  PCLmS-Job-Ticket\n")
+            append("%      job-ticket-version: 0.1\n")
+            append("%      epcl-version: 1.01\n")
+            append("%    JobSection\n")
+            append("%      job-id: 1\n")
+            append("%      job-start-time: $timeStr\n")
+            append("%    MediaHandlingSection\n")
+            append("%      media-size-name: iso_a4_210x297mm\n")
+            append("%      media-type: auto\n")
+            append("%      media-source: tray_1\n")
+            append("%      sides: one-sided\n")
+            append("%      output-bin: top_output\n")
+            append("%    RenderingSection\n")
+            append("%      pclm-compression-method: FLATE\n")
+            append("%      strip-height: $stripHeight\n")
+            append("%      print-color-mode: process-monochrome\n")
+            append("%      print-rendering-intent: none\n")
+            append("%      print-quality: 1\n")
+            append("%      printer-resolution: $dpi\n")
+            append("%      orientation-requested: portrait\n")
+            append("%      copies: 1\n")
+            append("%      pclm-raster-back-side: Manual-tumble\n")
+            append("%      margins-pre-applied: TRUE\n")
+            append("%  PCLmS-Job-Ticket-End\n")
+        }
+
         val pdfOut = ByteArrayOutputStream()
-        pdfOut.write("%PDF-1.7\n%PCLm 1.0\n".toByteArray(Charsets.US_ASCII))
+        pdfOut.write(jobTicket.toByteArray(Charsets.US_ASCII))
 
         val offsets = IntArray(objects.size + 1)
         for (i in objects.indices) {
@@ -97,7 +142,7 @@ object PclmEncoder {
         pdfOut.write("xref\n0 ${objects.size + 1}\n".toByteArray(Charsets.US_ASCII))
         pdfOut.write("0000000000 65535 f \n".toByteArray(Charsets.US_ASCII))
         for (i in 1..objects.size) {
-            pdfOut.write(String.format("%010d 00000 n \n", offsets[i]).toByteArray(Charsets.US_ASCII))
+            pdfOut.write(String.format(Locale.US, "%010d 00000 n \n", offsets[i]).toByteArray(Charsets.US_ASCII))
         }
 
         pdfOut.write("trailer\n<< /Size ${objects.size + 1} /Root 1 0 R >>\n".toByteArray(Charsets.US_ASCII))
@@ -105,5 +150,19 @@ object PclmEncoder {
 
         out.write(pdfOut.toByteArray())
         out.flush()
+    }
+
+    private fun compressFlate(data: ByteArray): ByteArray {
+        val deflater = Deflater(Deflater.DEFAULT_COMPRESSION)
+        deflater.setInput(data)
+        deflater.finish()
+        val output = ByteArrayOutputStream(data.size)
+        val buffer = ByteArray(8192)
+        while (!deflater.finished()) {
+            val count = deflater.deflate(buffer)
+            output.write(buffer, 0, count)
+        }
+        deflater.end()
+        return output.toByteArray()
     }
 }
