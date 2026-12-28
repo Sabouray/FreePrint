@@ -41,7 +41,7 @@ object PclmEncoder {
 
                 val imgHeader = buildString {
                     append("<< /Type /XObject /Subtype /Image ")
-                    append("/Width $width /Height$h ")
+                    append("/Width $width /Height $h ")
                     append("/ColorSpace /DeviceRGB /BitsPerComponent 8 ")
                     append("/Filter /DCTDecode /Length ${jpgBytes.size} >>\nstream\n")
                 }.toByteArray(Charsets.US_ASCII)
@@ -54,7 +54,7 @@ object PclmEncoder {
 
                 val yPt = ((height - yStart - h) * 72f / dpi)
                 val hPt = (h * 72f / dpi)
-                contentBuilder.append("q $widthPt 0 0$hPt 0 $yPt cm /Im$s Do Q\n")
+                contentBuilder.append("q $widthPt 0 0 $hPt 0 $yPt cm /Im$s Do Q\n")
             }
 
             val contentBytes = contentBuilder.toString().toByteArray(Charsets.US_ASCII)
@@ -65,13 +65,13 @@ object PclmEncoder {
             contentStream.write("\nendstream".toByteArray(Charsets.US_ASCII))
             objects.add(contentStream.toByteArray())
 
-            val xObjDict = imageObjNums.mapIndexed { idx, num -> "/Im$idx$num 0 R" }.joinToString(" ")
+            val xObjDict = imageObjNums.mapIndexed { idx, num -> "/Im$idx $num 0 R" }.joinToString(" ")
             val pageObjNum = objects.size + 1
             pageObjNums.add(pageObjNum)
 
             val pageDict = buildString {
                 append("<< /Type /Page /Parent 2 0 R ")
-                append("/MediaBox [0 0 $widthPt$heightPt] ")
+                append("/MediaBox [0 0 $widthPt $heightPt] ")
                 append("/Resources << /XObject << $xObjDict >> >> ")
                 append("/Contents $contentObjNum 0 R >>")
             }.toByteArray(Charsets.US_ASCII)
@@ -79,4 +79,31 @@ object PclmEncoder {
         }
 
         objects[0] = "<< /Type /Catalog /Pages 2 0 R >>".toByteArray(Charsets.US_ASCII)
-        val
+        val kids = pageObjNums.joinToString(" ") { "$it 0 R" }
+        objects[1] = "<< /Type /Pages /Kids [ $kids ] /Count ${pageObjNums.size} >>".toByteArray(Charsets.US_ASCII)
+
+        val pdfOut = ByteArrayOutputStream()
+        pdfOut.write("%PDF-1.7\n%PCLm 1.0\n".toByteArray(Charsets.US_ASCII))
+
+        val offsets = IntArray(objects.size + 1)
+        for (i in objects.indices) {
+            offsets[i + 1] = pdfOut.size()
+            pdfOut.write("${i + 1} 0 obj\n".toByteArray(Charsets.US_ASCII))
+            pdfOut.write(objects[i])
+            pdfOut.write("\nendobj\n".toByteArray(Charsets.US_ASCII))
+        }
+
+        val xrefOffset = pdfOut.size()
+        pdfOut.write("xref\n0 ${objects.size + 1}\n".toByteArray(Charsets.US_ASCII))
+        pdfOut.write("0000000000 65535 f \n".toByteArray(Charsets.US_ASCII))
+        for (i in 1..objects.size) {
+            pdfOut.write(String.format("%010d 00000 n \n", offsets[i]).toByteArray(Charsets.US_ASCII))
+        }
+
+        pdfOut.write("trailer\n<< /Size ${objects.size + 1} /Root 1 0 R >>\n".toByteArray(Charsets.US_ASCII))
+        pdfOut.write("startxref\n$xrefOffset\n%%EOF\n".toByteArray(Charsets.US_ASCII))
+
+        out.write(pdfOut.toByteArray())
+        out.flush()
+    }
+}
