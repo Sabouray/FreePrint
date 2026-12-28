@@ -1,0 +1,30 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- خلفية زرقاء دائرية -->
+    <path
+        android:fillColor="#1565C0"
+        android:pathData="M0,0h108v108h-108z" />
+    <!-- جسم الطابعة -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,42h40c3.3,0 6,2.7 6,6v16c0,3.3 -2.7,6 -6,6h-4v-8h-32v8h-4c-3.3,0 -6,-2.7 -6,-6v-16c0,-3.3 2.7,-6 6,-6z" />
+    <!-- الورقة العلوية -->
+    <path
+        android:fillColor="#E3F2FD"
+        android:pathData="M38,28h32v14h-32z" />
+    <!-- الورقة السفلية -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M38,62h32v18h-32z" />
+    <!-- خطوط النص على الورقة -->
+    <path
+        android:fillColor="#1565C0"
+        android:pathData="M43,67h22v2.5h-22zM43,72h16v2.5h-16z" />
+    <!-- زر الطاقة الصغير -->
+    <path
+        android:fillColor="#4CAF50"
+        android:pathData="M71,48a2.5,2.5 0,1 0,0.01 0z" />
+</vector>
