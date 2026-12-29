@@ -16,11 +16,10 @@ import android.printservice.PrinterDiscoverySession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.io.OutputStream
 
 class Np330PrintService : PrintService() {
 
@@ -80,6 +79,7 @@ class Np330PrintService : PrintService() {
 
         scope.launch {
             val tempFile = File(cacheDir, "job_${System.currentTimeMillis()}.pdf")
+            var error: String? = null
             try {
                 FileInputStream(data.fileDescriptor).use { input ->
                     FileOutputStream(tempFile).use { output ->
@@ -87,72 +87,51 @@ class Np330PrintService : PrintService() {
                     }
                 }
 
-                val result = RawTcpSender.sendData(ip, port) { rawOut ->
-                    val out = BufferedOutputStream(rawOut, 65536)
-                    ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                        PdfRenderer(pfd).use { renderer ->
-                            repeat(copies) {
-                                out.write("\u001B%-12345X@PJL JOB\r\n@PJL ENTER LANGUAGE=PCL\r\n".toByteArray())
-                                for (i in 0 until renderer.pageCount) {
-                                    renderer.openPage(i).use { page ->
-                                        // 150 DPI مؤقتاً للسرعة في الاختبار
-                                        val width = 1240
-                                        val height = (page.height * (width.toFloat() / page.width)).toInt()
-                                        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                                        bitmap.eraseColor(Color.WHITE)
-                                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
-                                        writeBitmapAsPclRaster(bitmap, out)
-                                        bitmap.recycle()
-                                    }
+                // تجهيز ملف PCLm كاملاً قبل فتح الاتصال بالطابعة
+                val pclm = ByteArrayOutputStream()
+                ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                    PdfRenderer(pfd).use { renderer ->
+                        val pageCount = renderer.pageCount
+                        // الصفحات تُرسم واحدة واحدة عشان الذاكرة
+                        val pages = object : AbstractList<Bitmap>() {
+                            var previous: Bitmap? = null
+                            override val size: Int = pageCount * copies
+
+                            override fun get(index: Int): Bitmap {
+                                previous?.recycle()
+                                val bitmap = renderer.openPage(index % pageCount).use { page ->
+                                    val width = 2480
+                                    val height = (page.height * (width.toFloat() / page.width)).toInt()
+                                    val b = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                                    b.eraseColor(Color.WHITE)
+                                    page.render(b, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                                    b
                                 }
-                                out.write("\u001B%-12345X@PJL EOJ\r\n\u001B%-12345X".toByteArray())
-                                out.flush()
+                                previous = bitmap
+                                return bitmap
                             }
                         }
+                        PclmEncoder.writeBitmapsAsPclm(pages, 600, pclm)
+                        pages.previous?.recycle()
                     }
                 }
 
-                mainHandler.post {
-                    if (result.isSuccess) {
-                        printJob.complete()
-                    } else {
-                        printJob.fail("فشل الإرسال: ${result.exceptionOrNull()?.message}")
-                    }
+                val result = RawTcpSender.sendData(ip, port) { out ->
+                    pclm.writeTo(out)
                 }
-            } catch (e: Exception) {
-                mainHandler.post {
-                    printJob.fail("خطأ: ${e.message}")
+                if (result.isFailure) {
+                    error = "فشل الإرسال: ${result.exceptionOrNull()?.message}"
                 }
+            } catch (e: Throwable) {
+                error = "خطأ: ${e.javaClass.simpleName}: ${e.message}"
             } finally {
                 if (tempFile.exists()) tempFile.delete()
             }
-        }
-    }
 
-    private fun writeBitmapAsPclRaster(bitmap: Bitmap, out: OutputStream) {
-        val width = bitmap.width
-        val height = bitmap.height
-        val rowBytes = (width + 7) / 8
-        val pixels = IntArray(width)
-        val rowBuffer = ByteArray(rowBytes)
-
-        // إعداد PCL 3 Raster @ 150 DPI
-        out.write("\u001BE\u001B*t150R\u001B*r${width}S\u001B*r1A".toByteArray())
-
-        for (y in 0 until height) {
-            bitmap.getPixels(pixels, 0, width, 0, y, width, 1)
-            rowBuffer.fill(0)
-            for (x in 0 until width) {
-                val c = pixels[x]
-                val gray = (Color.red(c) * 0.299 + Color.green(c) * 0.587 + Color.blue(c) * 0.114)
-                if (gray < 128) {
-                    rowBuffer[x / 8] = (rowBuffer[x / 8].toInt() or (1 shl (7 - (x % 8)))).toByte()
-                }
+            mainHandler.post {
+                val message = error
+                if (message == null) printJob.complete() else printJob.fail(message)
             }
-            out.write("\u001B*b${rowBytes}W".toByteArray())
-            out.write(rowBuffer)
         }
-        // إنهاء الصفحة وإخراجها
-        out.write("\u001B*rB\u000C".toByteArray())
     }
 }
