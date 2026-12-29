@@ -1,7 +1,5 @@
 package com.sabour.np330print
 
-import android.graphics.Bitmap
-import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.os.Handler
 import android.os.Looper
@@ -25,6 +23,19 @@ class Np330PrintService : PrintService() {
 
     private val scope = CoroutineScope(Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    override fun onCreate() {
+        super.onCreate()
+        AppLog.install(this)
+    }
+
+    override fun onConnected() {
+        AppLog.add(this, "Print: الخدمة اتوصلت")
+    }
+
+    override fun onDisconnected() {
+        AppLog.add(this, "Print: الخدمة اتفصلت")
+    }
 
     override fun onCreatePrinterDiscoverySession(): PrinterDiscoverySession {
         return object : PrinterDiscoverySession() {
@@ -65,8 +76,10 @@ class Np330PrintService : PrintService() {
     }
 
     override fun onPrintJobQueued(printJob: PrintJob) {
+        AppLog.add(this, "Print: استلام أمر طباعة")
         val document = printJob.document
         val data = document.data ?: run {
+            AppLog.add(this, "Print: لا توجد بيانات")
             printJob.fail("لا توجد بيانات في ملف الطباعة")
             return
         }
@@ -91,28 +104,10 @@ class Np330PrintService : PrintService() {
                 val pclm = ByteArrayOutputStream()
                 ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
                     PdfRenderer(pfd).use { renderer ->
-                        val pageCount = renderer.pageCount
-                        // الصفحات تُرسم واحدة واحدة عشان الذاكرة
-                        val pages = object : AbstractList<Bitmap>() {
-                            var previous: Bitmap? = null
-                            override val size: Int = pageCount * copies
-
-                            override fun get(index: Int): Bitmap {
-                                previous?.recycle()
-                                val bitmap = renderer.openPage(index % pageCount).use { page ->
-                                    val width = 2480
-                                    val height = (page.height * (width.toFloat() / page.width)).toInt()
-                                    val b = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                                    b.eraseColor(Color.WHITE)
-                                    page.render(b, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
-                                    b
-                                }
-                                previous = bitmap
-                                return bitmap
-                            }
-                        }
+                        val pages = PdfPages(renderer, copies)
+                        AppLog.add(this@Np330PrintService, "Print: ${pages.size} ورقة")
                         PclmEncoder.writeBitmapsAsPclm(pages, 600, pclm)
-                        pages.previous?.recycle()
+                        pages.release()
                     }
                 }
 
@@ -130,6 +125,7 @@ class Np330PrintService : PrintService() {
 
             mainHandler.post {
                 val message = error
+                AppLog.add(this@Np330PrintService, message ?: "Print: تم الإرسال بنجاح")
                 if (message == null) printJob.complete() else printJob.fail(message)
             }
         }
